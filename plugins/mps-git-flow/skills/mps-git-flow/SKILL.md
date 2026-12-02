@@ -57,7 +57,8 @@ The CLI is `"<SKILL_DIR>/scripts/mps.py"`; references are in `<SKILL_DIR>/refere
 | `jira get KEY` | read a ticket from ANY Jira project |
 | `jira projects` | list Jira projects (boards) the user can see, plus the configured default |
 | `jira sprints [--project=KEY]` | active sprints of the board a new ticket goes to (to ask before creating a story) |
-| `jira create --type=story\|bug --summary=S --description-file=F [--project=KEY] [--field=...] [--sprint=active\|backlog\|ID]` | create a ticket; a bug goes into the running sprint by default, a story needs `--sprint` (ask the user) |
+| `jira fix-version --sprint=ID [--project=KEY]` | read-only: the open Fix Version most used by the issues of that sprint (`suggested`, `tie` + `tied`, `candidates`, `note`); never fails because of versions |
+| `jira create --type=story\|bug --summary=S --description-file=F [--project=KEY] [--field=...] [--sprint=active\|backlog\|ID] [--fix-version=NAME]` | create a ticket (summary at most 150 characters); a bug goes into the running sprint by default, a story needs `--sprint` (ask the user) |
 | `jira transition KEY --to=done\|resolved` / `jira comment KEY --body-file=F` | update a ticket |
 | `naming build --key=K --type=story\|bug\|hotfix --title=T` | branch, commit message, MR title/description |
 | `flow plan --type=story\|bug --key=K [--phase=dev\|beta\|production]` | phase from the branch holding the work; base = target |
@@ -162,10 +163,20 @@ Run `env check`.
 Ask for the Jira ticket ID. A ticket from ANY board is fine (e.g. `MPS-123`, or `ART-12` from the artist
 team's board) - the ticket's project does not have to match the GitLab project.
 - Given -> `jira get KEY`. `unsupported_type` -> only Story and Bug are used; ask for another ticket.
-  Show the summary and status and confirm it is the right ticket.
+  Show the summary and status and confirm it is the right ticket. An existing ticket is used as it is: never
+  check it against the ticket standard, never warn about it, never edit it (title, description, Priority, Fix
+  Version).
 - No ticket -> understand the task: ask what they are working on and look at the changes (`git preflight`,
-  and `git diff` / reading files). Decide `story` (new feature / improvement) vs `bug` (something broken). If
-  unclear, ASK. Draft a summary (one line) and a short description and confirm them with the user.
+  and `git diff` / reading files). Decide `story` (new feature / improvement, also technical or support work) vs
+  `bug` (something broken; a suggestion is never a bug). If unclear, ASK. Read
+  `references/jira-ticket-standard.md` and draft the title and the description with its templates (Jira wiki
+  markup), then confirm them with the user.
+  - Title: story `[Bộ phận] Là <ai>, tôi muốn <điều gì>, để <lợi ích gì>` with exactly one tag, the team doing the
+    work (`[Dev]`, `[GD]`, `[Art]`, ...); bug "hiện tượng + ở đâu (+ điều kiện)", no tag. At most 150 characters
+    (it becomes the commit message): shorten the draft until it fits.
+  - Ask ONCE, in one message, for everything the changes cannot tell: a story's Notion link; a bug's build, steps,
+    actual / expected result, frequency, evidence (screenshot, video, log) and Priority (below). If the user wants
+    to go on without something, write `<cần bổ sung: ...>` in its place. Never invent values or links.
   - Board: tell the user the ticket will be created on the default board (`jira_project` from step 1) and ask
     whether it belongs to another board (e.g. the artist board). If so, run `jira projects`, let them pick,
     and pass `--project=<KEY>` for this one ticket. Do NOT change `MPS_JIRA_PROJECT_KEY` unless the user says
@@ -177,13 +188,30 @@ team's board) - the ticket's project does not have to match the GitLab project.
       được đưa vào sprint <name>" and pass `--sprint=<its id>`. Several -> list them and ask WHICH one. Pass
       `--sprint=backlog` only if the user asks for it.
     - Story -> adding a feature to the running sprint changes that sprint's scope, so the user MUST choose. In the
-      same message as the draft, ask: put it into the running sprint (name it with its end date; list all of
-      them when there are several) or leave it in the backlog? Pass `--sprint=<id of the sprint they picked>` or
-      `--sprint=backlog` exactly as answered; never pick for them. Use the id, not `active`, so the story cannot
+      same message as the draft, ask: put it into the running sprint (name it with its end date and its Fix
+      Version, see below; list all of them when there are several) or leave it in the backlog? Pass
+      `--sprint=<id of the sprint they picked>` or `--sprint=backlog` exactly as answered; never pick for them. Use the id, not `active`, so the story cannot
       land in a sprint that started after the user answered.
+  - Fix Version (only for a ticket that goes into a sprint; backlog / no active sprint -> none, nothing to ask):
+    `jira fix-version --sprint=<id> [--project=KEY]`, run BEFORE showing the draft so nothing is asked twice.
+    Per result: `suggested` -> that version; `tie: true` -> the user picks one of `tied` (or none); no suggestion,
+    or the command failed -> no Fix Version (relay `note` in one line).
+    - Bug with one active sprint (the sprint is known): run it for that sprint and put the result in the draft
+      ("Fix Version: <name>", or the tie question in the same message).
+    - Story, or a bug with several active sprints (the user still chooses the sprint): run it for EACH active
+      sprint and put each result into the sprint question, e.g. "vào sprint X (kết thúc ...) -> Fix Version
+      1.50.0", "vào sprint Y -> Fix Version 1.49.0 hay 1.50.0?", "vào sprint Z -> không có Fix Version", "để ở
+      backlog -> không có Fix Version". One answer settles both.
+    Pass `--fix-version="<name>"` with the suggested / chosen version; otherwise omit the option.
+  - Priority (new bug only): suggest one level from the standard's table (Blocker / Critical / High / Medium /
+    Low) with a short reason and let the user choose; pass `--field="priority=<name>"`. The user does not know ->
+    omit it (Jira's default). Never set Priority on a story or on an existing ticket.
   - Write the description to a file in `tmp_dir`, then
     `jira create --type=story|bug --summary="..." --description-file=<tmp_dir>/description.txt [--project=KEY]
-    [--sprint=<id>|backlog]`. Assignee and reporter are set to the user automatically.
+    [--sprint=<id>|backlog] [--fix-version="<name>"] [--field="priority=<name>"]`. Assignee and reporter are set
+    to the user automatically.
+  - `summary_too_long` -> nothing was created; shorten the title to at most `max_length` characters, confirm it with
+    the user and rerun.
   - Sprint errors (nothing has been created yet; rerun the same command with the answer):
     `sprint_choice_required` -> a story without `--sprint` while a sprint is running: ask as above.
     `sprint_ambiguous` -> several sprints run at once: show `active_sprints` (name, end date), let the user pick,
@@ -192,10 +220,15 @@ team's board) - the ticket's project does not have to match the GitLab project.
   - Report where the ticket went: `placement` (`sprint` + `sprint.name`, or `backlog`). `sprint_failed: true` ->
     the ticket exists (`key`) but the move into the sprint failed: relay the note (the user drags it into the
     sprint on Jira); NEVER recreate the ticket.
+  - Report the Fix Version: `fix_version_set: true` -> set to `fix_version`. `false` while `fix_version` was given
+    -> the ticket exists without it: relay the note (the user may pick it on Jira); NEVER recreate the ticket.
   - `jira_project_not_found` -> the chosen board does not exist / is not visible; show `available_projects`.
   - `missing_required_fields` -> for each entry in `fields`, ask the user (offer `allowed_values` as choices),
     then retry adding `--field="<id or name>=<value>"` per field.
-  - Relay any `notes` (e.g. reporter could not be set).
+  - Priority refused (nothing was created): `invalid_field_value` -> offer the field's `allowed_values` and rerun
+    with the user's choice; `unknown_field` (no Priority on this board's create screen) -> tell the user and rerun
+    without it.
+  - Relay any `notes` (e.g. reporter or Fix Version could not be set).
 
 ### 3. Phase (from the branch that holds the work)
 
@@ -272,6 +305,13 @@ repo-local git config (`branch.<branch>.mps-base`), so later steps can enforce "
 - `branch_base_mismatch` -> a branch with this name already exists but holds commits of other work (shown in
   `foreign_commits`), typically a dev bugfix branch being reused for beta. Do NOT continue with it: explain,
   and suggest asking a developer (or, with a developer's agreement, a differently named branch).
+- `ticket_branch_exists` -> nothing was created or switched: this ticket already has a branch of the same kind on
+  the same base under another name (`existing_branches`: `branch`, `local` / `remote`, `recorded_base`), e.g. made
+  before the naming changed. Same ticket + same base = one branch; a branch of the ticket on another base (the dev
+  fix while preparing the beta fix on release/*) never causes this. Tell the user the ticket already has branch X from before and that the work continues there
+  (one ticket = one branch = one MR). Several -> ask which one. Use that name as `<branch>` from now on: rerun
+  `git preflight` and `git prepare-branch` with it, and use it for `git push` and `mr ensure`. `commit_message` and
+  `mr_title` from step 4 stay as they are.
 - `local_commits_not_carried` -> see the warning above.
 
 ### 6. Scope review + code review (before any commit)

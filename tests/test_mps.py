@@ -16,6 +16,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -99,24 +100,26 @@ class SlugifyTests(unittest.TestCase):
 
 class BuildNamesTests(unittest.TestCase):
     def test_story(self):
-        names = mps.build_names("mps-123", "story", "Thêm màn hình Đăng nhập")
-        self.assertEqual(names["branch"], "feature/MPS-123-them-man-hinh-dang-nhap")
-        self.assertEqual(names["commit_message"], "feat: MPS-123 Thêm màn hình Đăng nhập")
-        self.assertEqual(names["mr_title"], "MPS-123 Thêm màn hình Đăng nhập")
+        title = ("[Dev] Là người chơi, tôi muốn thấy tag Boss trên các màn có boss, để chuẩn bị đội hình trước khi "
+                 "vào trận")
+        names = mps.build_names("mps-123", "story", title)
+        self.assertEqual(names["branch"], "feature/MPS-123-thay-tag-boss-tren-cac-man-co-boss")
+        self.assertEqual(names["commit_message"], "feat: MPS-123 " + title)
+        self.assertEqual(names["mr_title"], "MPS-123 " + title)
         self.assertEqual(names["mr_description"], "Close MPS-123")
 
     def test_bug(self):
-        names = mps.build_names("MPS-7", "bug", "Sửa lỗi  crash khi mở app")
-        self.assertEqual(names["branch"], "bugfix/MPS-7-sua-loi-crash-khi-mo-app")
-        self.assertEqual(names["commit_message"], "fix: MPS-7 Sửa lỗi crash khi mở app")
-        self.assertEqual(names["mr_title"], "MPS-7 Sửa lỗi crash khi mở app")
+        names = mps.build_names("MPS-7", "bug", "Không đăng nhập được bằng Google  trên Android 14")
+        self.assertEqual(names["branch"], "bugfix/MPS-7-khong-dang-nhap-duoc-bang-google-tren-android-14")
+        self.assertEqual(names["commit_message"], "fix: MPS-7 Không đăng nhập được bằng Google trên Android 14")
+        self.assertEqual(names["mr_title"], "MPS-7 Không đăng nhập được bằng Google trên Android 14")
         self.assertEqual(names["mr_description"], "Close MPS-7")
 
     def test_hotfix(self):
-        names = mps.build_names("MPS-9", "hotfix", "Lỗi thanh toán")
-        self.assertEqual(names["branch"], "hotfix/MPS-9-loi-thanh-toan")
-        self.assertEqual(names["commit_message"], "fix: MPS-9 Lỗi thanh toán")
-        self.assertEqual(names["mr_title"], "MPS-9 Lỗi thanh toán")
+        names = mps.build_names("MPS-9", "hotfix", "Mua gói VIP bị trừ tiền 2 lần trên iOS")
+        self.assertEqual(names["branch"], "hotfix/MPS-9-mua-goi-vip-bi-tru-tien-2-lan-tren-ios")
+        self.assertEqual(names["commit_message"], "fix: MPS-9 Mua gói VIP bị trừ tiền 2 lần trên iOS")
+        self.assertEqual(names["mr_title"], "MPS-9 Mua gói VIP bị trừ tiền 2 lần trên iOS")
         self.assertEqual(names["mr_description"], "Close MPS-9")
 
     def test_invalid_key_and_type(self):
@@ -129,6 +132,67 @@ class BuildNamesTests(unittest.TestCase):
         with self.assertRaises(mps.MpsError) as ctx:
             mps.build_names("MPS-1", "bug", "   ")
         self.assertEqual(ctx.exception.code, "empty_title")
+
+
+class StandardStorySlugTests(unittest.TestCase):
+    """A Story title in the team's standard form gets its slug from <X> only; every other title keeps its old slug."""
+
+    def branch(self, title, kind="story"):
+        return mps.build_names("MPS-1", kind, title)["branch"]
+
+    def test_standard_story_uses_what_the_user_wants(self):
+        self.assertEqual(self.branch("[GD] Là người chơi mới, tôi muốn được hướng dẫn ghép đội, để không bỏ game "
+                                     "ở màn đầu"), "feature/MPS-1-duoc-huong-dan-ghep-doi")
+        # X ends at the FIRST ", để " after "tôi muốn"; Y may contain more commas.
+        self.assertEqual(self.branch("[Dev] Là QC, tôi muốn có build tự động mỗi đêm, để có bản test mới, đỡ chờ"),
+                         "feature/MPS-1-co-build-tu-dong-moi-dem")
+
+    def test_whitespace_case_and_decomposed_letters_are_tolerated(self):
+        expected = "feature/MPS-1-thay-tag-boss"
+        self.assertEqual(self.branch("[Dev]  LÀ người chơi ,  Tôi Muốn  thấy tag Boss ,ĐỂ  chuẩn bị"), expected)
+        self.assertEqual(self.branch("[Dev]là người chơi, tôi muốn thấy tag Boss, để chuẩn bị"), expected)
+        decomposed = unicodedata.normalize("NFD", "[Dev] Là người chơi, tôi muốn thấy tag Boss, để chuẩn bị")
+        self.assertEqual(self.branch(decomposed), expected)
+
+    def test_other_titles_keep_the_whole_title_slug(self):
+        cases = {
+            # Older tickets: exactly the branch they always had.
+            "Thêm màn hình Đăng nhập": "feature/MPS-1-them-man-hinh-dang-nhap",
+            # A tag without the 3-part form.
+            "[Dev] Tích hợp App Links cho Android": "feature/MPS-1-dev-tich-hop-app-links-cho-android",
+            # No "để" part, or no tag.
+            "[Dev] Là người chơi, tôi muốn thấy tag Boss": "feature/MPS-1-dev-la-nguoi-choi-toi-muon-thay-tag-boss",
+            "Là người chơi, tôi muốn thấy tag Boss, để chuẩn bị":
+                "feature/MPS-1-la-nguoi-choi-toi-muon-thay-tag-boss-de-chuan-bi",
+            # "để" without anything after it.
+            "[Dev] Là người chơi, tôi muốn thấy tag Boss, để":
+                "feature/MPS-1-dev-la-nguoi-choi-toi-muon-thay-tag-boss-de",
+        }
+        for title, branch in cases.items():
+            self.assertEqual(self.branch(title), branch, title)
+
+    def test_bug_titles_are_unchanged(self):
+        self.assertEqual(self.branch("Xem RV lần 2 ở Lucky Spin bị thay bằng IV khi bật bid floor", "bug"),
+                         "bugfix/MPS-1-xem-rv-lan-2-o-lucky-spin-bi-thay-bang-iv-khi-bat")
+
+    def test_dashes_in_what_the_user_wants_separate_words(self):
+        # En / em dash in <X>: "2-3" (en dash) -> "2-3", not "23".
+        self.assertEqual(self.branch("[GD] Là người chơi, tôi muốn nhận 2\u20133 rương ở màn 10\u201420, "
+                                     "để có thêm quà"),
+                         "feature/MPS-1-nhan-2-3-ruong-o-man-10-20")
+        # Any other title keeps its exact old slug (the dash is dropped, as before).
+        self.assertEqual(self.branch("Giật lag 2\u20133 giây khi bắt đầu màn chơi", "bug"),
+                         "bugfix/MPS-1-giat-lag-23-giay-khi-bat-dau-man-choi")
+        self.assertEqual(self.branch("[Dev] Thêm 2\u20133 rương"), "feature/MPS-1-dev-them-23-ruong")
+
+    def test_x_without_letters_falls_back_to_the_whole_title(self):
+        self.assertEqual(self.branch("[Dev] Là người chơi, tôi muốn ???, để vui"),
+                         "feature/MPS-1-dev-la-nguoi-choi-toi-muon-de-vui")
+
+    def test_commit_message_keeps_the_full_summary(self):
+        title = "[Dev] Là người chơi, tôi muốn thấy tag Boss, để chuẩn bị"
+        names = mps.build_names("MPS-1", "story", title)
+        self.assertEqual((names["commit_message"], names["mr_title"]), ("feat: MPS-1 " + title, "MPS-1 " + title))
 
 
 class PhaseRuleTests(unittest.TestCase):
@@ -392,6 +456,10 @@ class RedactTests(unittest.TestCase):
         self.assertEqual(mps.redact('{"x": "supersecretvalue"}'), '{"x": "****"}')
 
 
+ART_STORY = "[Art] Là người chơi, tôi muốn thấy icon nhân vật mới, để nhận ra nhân vật dễ hơn"
+EVENT_STORY = "[GD] Là người chơi, tôi muốn có event Tết, để nhận quà trong dịp Tết"
+
+
 class JiraProjectChoiceTests(unittest.TestCase):
     """R1: the ticket's project may differ from the GitLab project; --project overrides the configured default."""
 
@@ -407,10 +475,48 @@ class JiraProjectChoiceTests(unittest.TestCase):
 
     def test_ticket_keys_from_any_board_are_accepted(self):
         self.assertEqual(mps.normalize_issue_key("art-12"), "ART-12")
-        names = mps.build_names("ART-12", "story", "Vẽ lại icon")
-        self.assertEqual(names["branch"], "feature/ART-12-ve-lai-icon")
+        names = mps.build_names("ART-12", "story", ART_STORY)
+        self.assertEqual(names["branch"], "feature/ART-12-thay-icon-nhan-vat-moi")
         self.assertEqual(names["mr_description"], "Close ART-12")
-        self.assertTrue(mps.mentions_key("feat: ART-12 Vẽ lại icon", "ART-12"))
+        self.assertTrue(mps.mentions_key("feat: ART-12 " + ART_STORY, "ART-12"))
+
+
+def _version(version_id, name, released=False, archived=False):
+    return {"id": str(version_id), "name": name, "released": released, "archived": archived}
+
+
+def _issue(*version_ids):
+    return {"fields": {"fixVersions": [{"id": str(v), "name": "copied %s" % v} for v in version_ids]}}
+
+
+class SuggestFixVersionTests(unittest.TestCase):
+    VERSIONS = [_version(1, "1.49.0"), _version(2, "1.50.0"), _version(3, "1.48.0", released=True),
+                _version(4, "1.47.0", archived=True)]
+
+    def test_single_winner(self):
+        suggested, tied, candidates = mps.suggest_fix_version([_issue(1), _issue(1, 2), _issue(2), _issue(1)],
+                                                              self.VERSIONS)
+        self.assertEqual((suggested, tied), ("1.49.0", []))
+        self.assertEqual(candidates, [{"id": "1", "name": "1.49.0", "count": 3},
+                                      {"id": "2", "name": "1.50.0", "count": 2}])
+
+    def test_tie_at_the_top_gives_no_suggestion(self):
+        suggested, tied, candidates = mps.suggest_fix_version([_issue(2), _issue(1)], self.VERSIONS)
+        self.assertEqual((suggested, tied), (None, ["1.49.0", "1.50.0"]))
+        self.assertEqual(len(candidates), 2)
+
+    def test_released_archived_and_other_projects_versions_are_ignored(self):
+        # 3 is released, 4 archived, 99 belongs to another project: only 2 counts, although it is used least.
+        issues = [_issue(3), _issue(3), _issue(4), _issue(4), _issue(99), _issue(99), _issue(2)]
+        self.assertEqual(mps.suggest_fix_version(issues, self.VERSIONS)[:2], ("1.50.0", []))
+
+    def test_an_issue_counts_once_per_version(self):
+        self.assertEqual(mps.suggest_fix_version([_issue(1, 1), _issue(2)], self.VERSIONS)[1], ["1.49.0", "1.50.0"])
+
+    def test_no_versions(self):
+        self.assertEqual(mps.suggest_fix_version([_issue(1)], []), (None, [], []))
+        self.assertEqual(mps.suggest_fix_version([], self.VERSIONS), (None, [], []))
+        self.assertEqual(mps.suggest_fix_version([{"fields": {"fixVersions": None}}], self.VERSIONS), (None, [], []))
 
 
 class ReviewClassifyTests(unittest.TestCase):
@@ -646,17 +752,30 @@ class FakeService(object):
         self.params = []  # (method, path, params) of every call, to check query parameters
 
     def request(self, method, path, params=None, body=None, allow_statuses=()):
-        self.calls.append((method, path, body))
+        self.calls.append((method, path, copy.deepcopy(body)))  # as sent: the caller may change it afterwards
         self.params.append((method, path, params))
         if (method, path) not in self.routes:
             raise AssertionError("unexpected call %s %s" % (method, path))
-        status, data = self.routes[(method, path)]
+        entry = self.routes[(method, path)]
+        if isinstance(entry, list):  # responses served in order; the last one repeats
+            entry = entry.pop(0) if len(entry) > 1 else entry[0]
+        status, data = entry
         if status >= 400 and status not in allow_statuses:
             raise mps.MpsError("http_error", "fake %d" % status, status=status)
         return mps.HttpResponse(status, data, {})
 
     def get(self, path, params=None):
         return self.request("GET", path, params=params).data
+
+
+class UnreachableEditJira(FakeService):
+    """A Jira whose issue edit (PUT) fails with a connection error, after the ticket was created."""
+
+    def request(self, method, path, params=None, body=None, allow_statuses=()):
+        if method == "PUT":
+            self.calls.append((method, path, body))
+            raise mps.network_error("jira", socket.timeout("timed out"))
+        return FakeService.request(self, method, path, params=params, body=body, allow_statuses=allow_statuses)
 
 
 class FakeMrGitLab(object):
@@ -744,10 +863,13 @@ SPRINT_12 = {"id": 12, "name": "Sprint 12", "state": "active", "startDate": "202
 SPRINT_13 = {"id": 13, "name": "Art Sprint 3", "state": "active", "originBoardId": 6}
 
 
-def fake_jira(boards=None, sprints_by_board=None, move_status=204):
-    """Jira with Story (id 10) and Bug (id 11). boards=None: no Scrum board at all; an int: the agile API refuses."""
+def fake_jira(boards=None, sprints_by_board=None, move_status=204, extra_fields=()):
+    """Jira with Story (id 10) and Bug (id 11). boards=None: no Scrum board at all; an int: the agile API refuses.
+
+    extra_fields: more create-screen fields (Jira 9+ createmeta entries), e.g. fixVersions or priority.
+    """
     story_fields = [{"fieldId": "summary", "name": "Summary", "required": True},
-                    {"fieldId": "assignee", "name": "Assignee", "required": False}]
+                    {"fieldId": "assignee", "name": "Assignee", "required": False}] + list(extra_fields)
     routes = {
         ("GET", "/rest/api/2/myself"): (200, {"name": "hung"}),
         ("GET", "/rest/api/2/project"): (200, [{"key": "MPS", "name": "Game"}, {"key": "ART", "name": "Artist"}]),
@@ -1340,6 +1462,98 @@ class GitFlowTests(unittest.TestCase):
         self.assertNotIn("missing_git_identity", [b["code"] for b in preflight["blockers"]])
         self.assertEqual(self.mps("git", "set-identity", "--name", "A", "--email", "bad")["error"], "invalid_identity")
 
+    # -- one branch per ticket: an existing branch under another slug is reused ---------
+
+    def test_existing_local_ticket_branch_with_another_slug_is_reused(self):
+        old = "feature/MPS-120-la-nguoi-choi-toi-muon-thay-tag-boss"  # slug from before 0.4.0
+        self.prepare(old, "MPS-120")
+        self.git("switch", "-q", "develop")
+        new = "feature/MPS-120-thay-tag-boss"
+        refused = self.prepare(new, "MPS-120")
+        self.assertEqual(refused["error"], "ticket_branch_exists")
+        self.assertEqual(refused["existing_branches"],
+                         [{"branch": old, "local": True, "remote": False, "recorded_base": "develop"}])
+        self.assertIn(old, refused["message"])
+        self.assertFalse(mps.ref_exists(self.repo, "refs/heads/" + new))
+        self.assertEqual(mps.current_branch(self.repo), "develop")  # nothing switched
+        # Rerun with the existing name: the normal reuse path, recorded base and phase intact.
+        reused = self.prepare(old, "MPS-120")
+        self.assertEqual((reused["ok"], reused["action"], reused["base_recorded"]), (True, "switched_existing", False))
+        plan = self.plan("--type=story", "--key=MPS-120")
+        self.assertEqual((plan["phase"], plan["base_branch"], plan["current_branch_role"]),
+                         ("dev", "develop", "ticket"))
+        # Standing on the old branch while asking for the new name: still refused, never a second branch.
+        self.assertEqual(self.prepare(new, "MPS-120")["error"], "ticket_branch_exists")
+        self.assertEqual(self.prepare(old, "MPS-120")["action"], "already_on_branch")
+
+    def test_existing_remote_only_ticket_branch_is_found(self):
+        old = "bugfix/MPS-121-old-slug"
+        if not os.path.isdir(self.other):
+            self.git("clone", "-q", self.origin, self.other, cwd=self.tmp)
+            self.set_identity(self.other)
+        self.git("switch", "-q", "-c", old, "origin/develop", cwd=self.other)
+        self.commit_file("x.txt", "x\n", "fix: MPS-121 Lỗi cũ", cwd=self.other)
+        self.git("push", "-q", "origin", old, cwd=self.other)
+        refused = self.prepare("bugfix/MPS-121-new-slug", "MPS-121")  # the fetch inside sees the pushed branch
+        self.assertEqual(refused["error"], "ticket_branch_exists")
+        self.assertEqual(refused["existing_branches"],
+                         [{"branch": old, "local": False, "remote": True, "recorded_base": None}])
+        self.assertEqual(self.prepare(old, "MPS-121")["action"], "created_tracking")
+        # Local and on GitLab: listed once.
+        self.git("switch", "-q", "develop")
+        both = self.prepare("bugfix/MPS-121-third", "MPS-121")["existing_branches"]
+        self.assertEqual([(e["branch"], e["local"], e["remote"]) for e in both], [(old, True, True)])
+
+    def test_same_ticket_on_another_base_never_blocks(self):
+        # The dev fix and the beta fix of one bug: two branches, one per base (branch-rules "two phases").
+        self.prepare("bugfix/MPS-140-a", "MPS-140")
+        self.git("switch", "-q", "develop")
+        beta = self.prepare("bugfix/MPS-140-b", "MPS-140", "release/1.0")
+        self.assertEqual((beta["ok"], beta["action"]), (True, "created_from_base"))
+        # Same base, another slug: still one branch per base, and only the branch of that base is offered.
+        self.git("switch", "-q", "develop")
+        dev_again = self.prepare("bugfix/MPS-140-c", "MPS-140")
+        self.assertEqual((dev_again["error"], dev_again["base"]), ("ticket_branch_exists", "develop"))
+        self.assertEqual([e["branch"] for e in dev_again["existing_branches"]], ["bugfix/MPS-140-a"])
+        beta_again = self.prepare("bugfix/MPS-140-d", "MPS-140", "release/1.0")
+        self.assertEqual([e["branch"] for e in beta_again["existing_branches"]], ["bugfix/MPS-140-b"])
+
+    def test_branch_without_recorded_base_counts_only_for_the_base_it_fits(self):
+        # Made by hand from develop (no recorded base): every commit on top of origin/develop is this ticket's, so it
+        # is the develop branch of MPS-141. On top of origin/release/1.0 it carries develop's MPS-5 commit.
+        self.git("branch", "bugfix/MPS-141-by-hand", "develop")
+        refused = self.prepare("bugfix/MPS-141-x", "MPS-141")
+        self.assertEqual(refused["existing_branches"],
+                         [{"branch": "bugfix/MPS-141-by-hand", "local": True, "remote": False, "recorded_base": None}])
+        beta = self.prepare("bugfix/MPS-141-y", "MPS-141", "release/1.0")
+        self.assertEqual((beta["ok"], beta["action"]), (True, "created_from_base"))
+        # Only on GitLab, made from develop with a commit of the ticket: the same rule.
+        if not os.path.isdir(self.other):
+            self.git("clone", "-q", self.origin, self.other, cwd=self.tmp)
+            self.set_identity(self.other)
+        self.git("switch", "-q", "-c", "bugfix/MPS-142-remote", "origin/develop", cwd=self.other)
+        self.commit_file("y.txt", "y\n", "fix: MPS-142 Lỗi", cwd=self.other)
+        self.git("push", "-q", "origin", "bugfix/MPS-142-remote", cwd=self.other)
+        self.git("switch", "-q", "develop")
+        self.assertEqual(self.prepare("bugfix/MPS-142-x", "MPS-142")["error"], "ticket_branch_exists")
+        self.assertEqual(self.prepare("bugfix/MPS-142-y", "MPS-142", "release/1.0")["action"], "created_from_base")
+
+    def test_other_tickets_and_other_kinds_are_not_matched(self):
+        for name, key in (("feature/MPS-123-x", "MPS-123"), ("feature/MPS-12a", "MPS-12"),
+                          ("bugfix/MPS-12-x", "MPS-12"), ("hotfix/MPS-12-x", "MPS-12"),
+                          ("feature/ART-12-x", "ART-12")):
+            self.git("branch", name, "develop")
+        created = self.prepare("feature/MPS-12-new", "MPS-12")
+        self.assertEqual((created["ok"], created["action"]), (True, "created_from_base"))
+        # An exact <prefix><KEY> branch (no slug) and a lower-case key do count.
+        self.git("switch", "-q", "develop")
+        self.git("branch", "feature/mps-130-x", "develop")
+        self.git("branch", "feature/MPS-131", "develop")
+        self.assertEqual([e["branch"] for e in self.prepare("feature/MPS-130-y", "MPS-130")["existing_branches"]],
+                         ["feature/mps-130-x"])
+        self.assertEqual([e["branch"] for e in self.prepare("feature/MPS-131-y", "MPS-131")["existing_branches"]],
+                         ["feature/MPS-131"])
+
     # -- resume + rename (m6) -------------------------------------------
 
     def test_resume_after_push_and_rename_commit(self):
@@ -1515,7 +1729,7 @@ class GitFlowTests(unittest.TestCase):
         self.write_env(MPS_JIRA_URL="https://jira.example", MPS_JIRA_PAT="x", MPS_JIRA_PROJECT_KEY="MPS")
         jira = fake_jira()
         with mock.patch.object(mps, "jira_client", return_value=jira):
-            created = self.mps("jira", "create", "--type=story", "--summary=Vẽ lại icon", "--project=art",
+            created = self.mps("jira", "create", "--type=story", "--summary=" + ART_STORY, "--project=art",
                                "--sprint=backlog")
             self.assertEqual((created["key"], created["project"]), ("ART-1", "ART"))
             body = [call[2] for call in jira.calls if call[0] == "POST"][0]
@@ -1572,15 +1786,15 @@ class GitFlowTests(unittest.TestCase):
         self._jira_env()
         jira = fake_jira(boards=[{"id": 5}], sprints_by_board={5: [SPRINT_12]})
         with mock.patch.object(mps, "jira_client", return_value=jira):
-            asked = self.mps("jira", "create", "--type=story", "--summary=Thêm event Tết")
+            asked = self.mps("jira", "create", "--type=story", "--summary=" + EVENT_STORY)
             self.assertEqual(asked["error"], "sprint_choice_required")
             self.assertEqual([s["id"] for s in asked["active_sprints"]], [12])
             self.assertIn("Sprint 12 (kết thúc 2026-11-15)", asked["message"])
             self.assertEqual(self._created(jira), [])
-            into_sprint = self.mps("jira", "create", "--type=story", "--summary=Thêm event Tết", "--sprint=active")
+            into_sprint = self.mps("jira", "create", "--type=story", "--summary=" + EVENT_STORY, "--sprint=active")
             self.assertEqual((into_sprint["placement"], into_sprint["sprint"]["id"]), ("sprint", 12))
             jira.calls[:] = []
-            backlog = self.mps("jira", "create", "--type=story", "--summary=Thêm event Tết", "--sprint=Backlog")
+            backlog = self.mps("jira", "create", "--type=story", "--summary=" + EVENT_STORY, "--sprint=Backlog")
             self.assertEqual((backlog["placement"], backlog["sprint"], backlog["notes"]), ("backlog", None, []))
             self.assertEqual([c for c in jira.calls if "/rest/agile/" in c[1]], [])  # backlog needs no agile call
 
@@ -1648,6 +1862,281 @@ class GitFlowTests(unittest.TestCase):
         self.assertIn("sprint id", result["message"])
         self.assertEqual(mps.parse_sprint_choice(" 12 "), 12)
         self.assertEqual(mps.parse_sprint_choice("ACTIVE"), "active")
+
+    # -- team ticket standard: title length, Fix Version, Priority ---------
+
+    def test_new_ticket_summary_is_limited_to_150_characters(self):
+        self._jira_env()
+        jira = fake_jira()
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            too_long = self.mps("jira", "create", "--type=bug", "--summary=" + "a" * 151)
+            self.assertEqual((too_long["error"], too_long["length"], too_long["max_length"]),
+                             ("summary_too_long", 151, 150))
+            self.assertIn("150", too_long["message"])
+            self.assertEqual(jira.calls, [])
+            # 150 composed characters pass, even when written decomposed (NFD doubles the code points).
+            title = unicodedata.normalize("NFD", "ể" * 150)
+            self.assertGreater(len(title), 150)
+            created = self.mps("jira", "create", "--type=bug", "--summary=" + title)
+            # The composed form is what Jira gets (its own 255 limit counts code points).
+            self.assertEqual(created["summary"], "ể" * 150)
+            self.assertEqual(self._created(jira)[-1][2]["fields"]["summary"], "ể" * 150)
+        # Existing tickets with longer titles keep working.
+        long_title = "[Dev] Là người chơi, tôi muốn " + "thấy " * 40 + ", để vui"
+        self.assertGreater(len(long_title), 150)
+        names = self.mps("naming", "build", "--key=MPS-1", "--type=story", "--title=" + long_title)
+        self.assertTrue(names["commit_message"].endswith(", để vui"))
+
+    def _fix_version_jira(self, versions, pages):
+        jira = fake_jira()
+        jira.routes[("GET", "/rest/api/2/project/MPS/versions")] = versions
+        jira.routes[("GET", "/rest/api/2/project/ART/versions")] = versions
+        jira.routes[("GET", "/rest/api/2/search")] = pages
+        return jira
+
+    def test_fix_version_suggests_the_most_used_open_version_of_the_sprint(self):
+        self._jira_env()
+        versions = (200, [_version(1, "1.49.0"), _version(2, "1.50.0"), _version(3, "1.48.0", released=True)])
+        pages = [(200, {"total": 4, "issues": [_issue(1), _issue(3), _issue(3)]}),
+                 (200, {"total": 4, "issues": [_issue(1, 2)]})]
+        jira = self._fix_version_jira(versions, pages)
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            found = self.mps("jira", "fix-version", "--sprint=12")
+        self.assertEqual((found["project"], found["sprint_id"], found["suggested"], found["tie"], found["note"]),
+                         ("MPS", 12, "1.49.0", False, None))
+        self.assertEqual([c["name"] for c in found["candidates"]], ["1.49.0", "1.50.0"])
+        self.assertEqual(found["issues_checked"], 4)
+        searches = [params for method, path, params in jira.params if path == "/rest/api/2/search"]
+        self.assertEqual([q["startAt"] for q in searches], [0, 3])
+        self.assertEqual(searches[0]["fields"], "fixVersions")
+        self.assertIn("sprint = 12", searches[0]["jql"])
+        self.assertTrue(all(call[0] == "GET" for call in jira.calls))  # read-only
+
+    def test_fix_version_any_refused_or_unfinished_search_means_no_suggestion(self):
+        self._jira_env()
+        versions = (200, [_version(1, "1.49.0"), _version(2, "1.50.0")])
+        page1 = (200, {"total": 3, "maxResults": 2, "issues": [_issue(1), _issue(1)]})
+        # A later page refused: counting only page 1 would suggest 1.49.0 although page 2 may say otherwise.
+        for refused in (403, 400):
+            jira = self._fix_version_jira(versions, [page1, (refused, {"errorMessages": ["no"]})])
+            with mock.patch.object(mps, "jira_client", return_value=jira):
+                found = self.mps("jira", "fix-version", "--sprint=12")
+            self.assertEqual((found["suggested"], found["candidates"], found["issues_checked"]), (None, [], 0))
+            self.assertIn("Không đọc được hết", found["note"])
+        # More pages than MAX_PAGES: unknown as well.
+        endless = (200, {"total": 1000000, "issues": [_issue(1)]})
+        jira = self._fix_version_jira(versions, endless)
+        with mock.patch.object(mps, "jira_client", return_value=jira), mock.patch.object(mps, "MAX_PAGES", 3):
+            found = self.mps("jira", "fix-version", "--sprint=12")
+        self.assertEqual(found["suggested"], None)
+        self.assertEqual(len([c for c in jira.params if c[1] == "/rest/api/2/search"]), 3)
+
+    def test_fix_version_search_without_total(self):
+        self._jira_env()
+        versions = (200, [_version(1, "1.49.0"), _version(2, "1.50.0")])
+        # No "total": a full page (maxResults as served) means more may follow; a shorter page is the last.
+        pages = [(200, {"maxResults": 2, "issues": [_issue(2), _issue(2)]}),
+                 (200, {"maxResults": 2, "issues": [_issue(1)]})]
+        jira = self._fix_version_jira(versions, pages)
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            found = self.mps("jira", "fix-version", "--sprint=12")
+        self.assertEqual((found["suggested"], found["issues_checked"]), ("1.50.0", 3))
+        self.assertEqual([q["startAt"] for m, path, q in jira.params if path == "/rest/api/2/search"], [0, 2])
+        # Neither total nor maxResults, and an empty page: stops cleanly.
+        jira = self._fix_version_jira(versions, [(200, {"issues": [_issue(1)]}), (200, {"issues": []})])
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            found = self.mps("jira", "fix-version", "--sprint=12")
+        self.assertEqual((found["suggested"], found["issues_checked"]), ("1.49.0", 1))
+
+    def test_fix_version_tie_or_nothing_to_suggest_never_fails(self):
+        self._jira_env()
+        open_versions = (200, [_version(1, "1.49.0"), _version(2, "1.50.0")])
+        cases = [
+            # (versions response, search response, tied names, words of the note)
+            (open_versions, (200, {"total": 2, "issues": [_issue(1), _issue(2)]}), ["1.49.0", "1.50.0"],
+             "hỏi người dùng"),
+            (open_versions, (200, {"total": 0, "issues": []}), [], "chưa dùng phiên bản đang mở"),
+            ((200, [_version(3, "1.48.0", released=True), _version(4, "1.0", archived=True)]), None, [],
+             "không có phiên bản"),
+            ((200, []), None, [], "không có phiên bản"),
+            ((403, None), None, [], "Jira từ chối"),
+            (open_versions, (400, {"errorMessages": ["Field 'sprint' does not exist"]}), [], "Jira từ chối"),
+            ((500, None), None, [], "Không tra được"),
+        ]
+        for versions, pages, tied, note in cases:
+            jira = self._fix_version_jira(versions, pages or (500, None))
+            with mock.patch.object(mps, "jira_client", return_value=jira):
+                found = self.mps("jira", "fix-version", "--sprint=12", "--project=ART")
+            self.assertTrue(found["ok"], found)
+            self.assertEqual((found["project"], found["suggested"], found["tied"], found["tie"]),
+                             ("ART", None, tied, bool(tied)), found)
+            self.assertIn(note, found["note"])
+
+    def _fixversions_field(self, allowed=None):
+        field = {"fieldId": "fixVersions", "name": "Fix Version/s", "required": False,
+                 "schema": {"type": "array", "items": "version"}}
+        if allowed is not None:
+            field["allowedValues"] = allowed
+        return field
+
+    def _created_fields(self, jira):
+        return [call[2]["fields"] for call in self._created(jira)]
+
+    def test_create_sets_the_fix_version_on_the_create_screen(self):
+        self._jira_env()
+        jira = fake_jira(extra_fields=[self._fixversions_field([{"id": "1", "name": "1.49.0"}])])
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            created = self.mps("jira", "create", "--type=bug", "--summary=x", "--fix-version=1.49.0")
+        self.assertEqual((created["fix_version"], created["fix_version_set"], created["notes"][1:]),
+                         ("1.49.0", True, []))
+        self.assertEqual(self._created_fields(jira)[0]["fixVersions"], [{"id": "1"}])
+        self.assertFalse([c for c in jira.calls if c[0] == "PUT"])
+        # A version the screen no longer offers: the ticket is created without it.
+        jira = fake_jira(extra_fields=[self._fixversions_field([{"id": "1", "name": "1.49.0"}])])
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            gone = self.mps("jira", "create", "--type=bug", "--summary=x", "--fix-version=1.40.0")
+        self.assertEqual((gone["ok"], gone["fix_version_set"]), (True, False))
+        self.assertNotIn("fixVersions", self._created_fields(jira)[0])
+        self.assertIn("1.40.0", gone["notes"][-1])
+        # Without --fix-version nothing is set.
+        jira = fake_jira(extra_fields=[self._fixversions_field()])
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            plain = self.mps("jira", "create", "--type=bug", "--summary=x")
+        self.assertEqual((plain["fix_version"], plain["fix_version_set"]), (None, False))
+        self.assertNotIn("fixVersions", self._created_fields(jira)[0])
+
+    def test_create_retries_without_a_refused_fix_version(self):
+        self._jira_env()
+        jira = fake_jira(extra_fields=[self._fixversions_field(), {"fieldId": "reporter", "name": "Reporter"}])
+        jira.routes[("POST", "/rest/api/2/issue")] = [
+            (400, {"errors": {"fixVersions": "Fix Version name 'X' is not valid"}}),
+            (400, {"errors": {"reporter": "no permission"}}),
+            (201, {"key": "MPS-5"})]
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            created = self.mps("jira", "create", "--type=bug", "--summary=x", "--fix-version=X")
+        self.assertEqual((created["key"], created["fix_version_set"]), ("MPS-5", False))
+        posted = self._created_fields(jira)
+        self.assertEqual(len(posted), 3)
+        self.assertEqual(posted[0]["fixVersions"], [{"name": "X"}])
+        self.assertNotIn("fixVersions", posted[1])
+        self.assertNotIn("reporter", posted[2])
+        self.assertTrue(any("Fix Version 'X'" in n for n in created["notes"]))
+        self.assertTrue(any("reporter" in n for n in created["notes"]))
+        self.assertFalse([c for c in jira.calls if c[0] == "PUT"])  # no second attempt after a refusal
+        # Any other refusal still fails the create (nothing was made).
+        jira = fake_jira(extra_fields=[self._fixversions_field()])
+        jira.routes[("POST", "/rest/api/2/issue")] = (400, {"errors": {"summary": "bad"}})
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            failed = self.mps("jira", "create", "--type=bug", "--summary=x", "--fix-version=X")
+        self.assertEqual(failed["error"], "jira_create_failed")
+
+    def test_fix_version_off_the_create_screen_is_set_after_creation(self):
+        self._jira_env()
+        put_path = "/rest/api/2/issue/ART-1"
+        put_body = {"update": {"fixVersions": [{"add": {"name": "1.49.0"}}]}}
+        # 204: set. 400 / 403: refused. 500 and a connection error: must not hide the key of the created ticket.
+        for status in (204, 400, 403, 500, "unreachable"):
+            routes = fake_jira(boards=[{"id": 5}], sprints_by_board={5: [SPRINT_12]}).routes
+            if status == "unreachable":
+                jira = UnreachableEditJira(routes)
+            else:
+                jira = FakeService(routes)
+                jira.routes[("PUT", put_path)] = (status, None)
+            with mock.patch.object(mps, "jira_client", return_value=jira):
+                created = self.mps("jira", "create", "--type=bug", "--summary=x", "--fix-version=1.49.0")
+            set_ok = status == 204
+            self.assertEqual((created["ok"], created["key"], created["fix_version_set"]), (True, "ART-1", set_ok),
+                             (status, created))
+            self.assertEqual(created["placement"], "sprint")  # the later steps still run
+            self.assertNotIn("fixVersions", self._created_fields(jira)[0])
+            self.assertEqual([c for c in jira.calls if c[0] == "PUT"], [("PUT", put_path, put_body)])
+            fix_notes = [n for n in created["notes"] if "Fix Version" in n]
+            if set_ok:
+                self.assertEqual(fix_notes, [])
+            else:
+                self.assertEqual(len(fix_notes), 1)
+                self.assertIn("KHÔNG tạo lại ticket", fix_notes[0])
+
+    def test_required_fix_version_is_satisfied_by_the_option(self):
+        self._jira_env()
+        required = dict(self._fixversions_field([{"id": "1", "name": "1.49.0"}]), required=True)
+        jira = fake_jira(extra_fields=[required])
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            asked = self.mps("jira", "create", "--type=bug", "--summary=x")
+            self.assertEqual((asked["error"], [f["id"] for f in asked["fields"]]),
+                             ("missing_required_fields", ["fixVersions"]))
+            created = self.mps("jira", "create", "--type=bug", "--summary=x", "--fix-version=1.49.0")
+        self.assertEqual((created["ok"], created["fix_version"], created["fix_version_set"]), (True, "1.49.0", True))
+        self.assertEqual(self._created_fields(jira)[-1]["fixVersions"], [{"id": "1"}])
+        # A required Fix Version Jira refuses is never dropped: Jira needs it, so the create fails (nothing made).
+        jira = fake_jira(extra_fields=[required])
+        jira.routes[("POST", "/rest/api/2/issue")] = (400, {"errors": {"fixVersions": "not valid"}})
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            failed = self.mps("jira", "create", "--type=bug", "--summary=x", "--fix-version=1.49.0")
+        self.assertEqual(failed["error"], "jira_create_failed")
+        self.assertEqual(len(self._created(jira)), 1)
+
+    def test_fix_version_given_with_field_is_reported(self):
+        self._jira_env()
+        meta = self._fixversions_field([{"id": "1", "name": "1.49.0"}, {"id": "2", "name": "1.50.0"}])
+        for extra in ((), ("--fix-version=1.50.0",)):
+            jira = fake_jira(extra_fields=[meta])
+            with mock.patch.object(mps, "jira_client", return_value=jira):
+                created = self.mps("jira", "create", "--type=bug", "--summary=x", "--field=fixVersions=1.49.0", *extra)
+            self.assertEqual((created["fix_version"], created["fix_version_set"]), ("1.49.0", True), extra)
+            self.assertEqual(self._created_fields(jira)[0]["fixVersions"], [{"id": "1"}])  # --field wins
+            self.assertFalse([c for c in jira.calls if c[0] == "PUT"])
+            self.assertFalse([n for n in created["notes"] if "Fix Version" in n])
+
+    def test_refused_reporter_is_dropped_without_a_fix_version(self):
+        self._jira_env()
+        jira = fake_jira(extra_fields=[{"fieldId": "reporter", "name": "Reporter"}])
+        jira.routes[("POST", "/rest/api/2/issue")] = [(400, {"errors": {"reporter": "no permission"}}),
+                                                      (201, {"key": "MPS-6"})]
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            created = self.mps("jira", "create", "--type=bug", "--summary=x")
+        posted = self._created_fields(jira)
+        self.assertEqual((created["key"], len(posted)), ("MPS-6", 2))
+        self.assertEqual((posted[0]["reporter"], "reporter" in posted[1]), ({"name": "hung"}, False))
+        self.assertEqual((created["fix_version"], created["fix_version_set"]), (None, False))
+        self.assertTrue(any("reporter" in n for n in created["notes"]))
+
+    def test_one_refusal_naming_reporter_and_fix_version_drops_both_at_once(self):
+        self._jira_env()
+        jira = fake_jira(extra_fields=[self._fixversions_field(), {"fieldId": "reporter", "name": "Reporter"}])
+        jira.routes[("POST", "/rest/api/2/issue")] = [
+            (400, {"errors": {"reporter": "no permission", "fixVersions": "not valid"}}), (201, {"key": "MPS-7"})]
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            created = self.mps("jira", "create", "--type=bug", "--summary=x", "--fix-version=X")
+        posted = self._created_fields(jira)
+        self.assertEqual((created["key"], created["fix_version_set"], len(posted)), ("MPS-7", False, 2))
+        self.assertTrue("reporter" in posted[0] and "fixVersions" in posted[0])
+        self.assertFalse("reporter" in posted[1] or "fixVersions" in posted[1])
+        self.assertEqual(len([n for n in created["notes"] if "reporter" in n or "Fix Version 'X'" in n]), 2)
+
+    def test_priority_is_set_through_the_field_option(self):
+        self._jira_env()
+        priority = {"fieldId": "priority", "name": "Priority", "required": False, "schema": {"type": "priority"},
+                    "allowedValues": [{"id": "2", "name": "High"}, {"id": "3", "name": "Medium"}]}
+        jira = fake_jira(extra_fields=[priority])
+        with mock.patch.object(mps, "jira_client", return_value=jira):
+            self.assertTrue(self.mps("jira", "create", "--type=bug", "--summary=x", "--field=priority=high")["ok"])
+            self.assertTrue(self.mps("jira", "create", "--type=bug", "--summary=x")["ok"])
+            wrong = self.mps("jira", "create", "--type=bug", "--summary=x", "--field=priority=Urgent")
+        self.assertEqual(wrong["error"], "invalid_field_value")
+        posted = self._created_fields(jira)
+        self.assertEqual(len(posted), 2)
+        self.assertEqual(posted[0]["priority"], {"id": "2"})
+        self.assertNotIn("priority", posted[1])  # not given: Jira's default
+
+    def test_fix_version_sprint_must_be_an_id(self):
+        buffer = io.BytesIO()
+        stream = io.TextIOWrapper(buffer, encoding="utf-8")
+        with mock.patch.object(sys, "stdout", stream), self.assertRaises(SystemExit):
+            mps.build_parser().parse_args(["jira", "fix-version", "--sprint=active"])
+        stream.flush()
+        self.assertEqual(json.loads(buffer.getvalue().decode("utf-8"))["error"], "usage_error")
+        self.assertEqual(mps.parse_sprint_id(" 7 "), 7)
 
     # -- round 2: M1 scope gate, M5 exact paths ----------------------------
 

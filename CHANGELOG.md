@@ -4,6 +4,45 @@ Mỗi lần merge vào `main` phải tăng phiên bản (`VERSION` trong `mps.py
 giá trị) và thêm một mục ở đây, cùng một mục ngắn cho người dùng trong `plugins/mps-git-flow/RELEASE_NOTES.md`.
 Mục mới nhất ở trên cùng.
 
+## 0.4.0 - 2026-12-02
+- Tiêu chuẩn viết ticket Jira mới của team (`references/jira-ticket-standard.md`), chỉ áp dụng cho ticket MỚI do flow
+  tạo, cho mọi team / board: Story `[Bộ phận] Là <ai>, tôi muốn <điều gì>, để <lợi ích gì>` (một tag bộ phận bất kỳ:
+  `[Dev]`, `[GD]`, `[Art]`, `[QC]`, `[UI]`, `[Sound]`...), Bug "hiện tượng + ở đâu (+ điều kiện)" không tag;
+  description theo mẫu (Jira wiki markup), Bug bắt buộc có `*Bằng chứng:*`; thiếu thông tin ghi `<cần bổ sung: ...>`.
+  Flow vẫn chỉ dùng Story và Bug (không Task, không Sub-task). Ticket có sẵn (`jira get`) dùng nguyên trạng: không
+  kiểm tra, không cảnh báo, không sửa.
+- `jira create`: tiêu đề ticket mới tối đa 150 ký tự (trước đây 255; lỗi `summary_too_long` kèm `length`,
+  `max_length`, chưa tạo gì). Tiêu đề được chuẩn hoá về dạng NFC rồi mới đếm và gửi lên Jira. `naming build` /
+  `jira get` không giới hạn với ticket có sẵn.
+- Lệnh mới `jira fix-version --sprint=<id> [--project=KEY]` (chỉ đọc): đếm Fix Version của các ticket trong sprint,
+  chỉ tính phiên bản chưa phát hành, chưa lưu trữ của project (`/rest/api/2/project/<KEY>/versions`), trả
+  `suggested`, `tie` + `tied` (hoà ở vị trí cao nhất: hỏi người dùng), `candidates` (`id`, `name`, `count`),
+  `issues_checked`, `note`. Không có phiên bản / Jira từ chối / lỗi kết nối: không lỗi, chỉ có `note`. Không đọc
+  được hết các ticket của sprint (một trang bị từ chối, quá `MAX_PAGES` trang) thì không gợi ý, vì đếm một phần có
+  thể sai; kết quả tìm kiếm không có `total` thì trang ngắn hơn `maxResults` là trang cuối.
+- `jira create --fix-version=<tên>`: có trên màn hình tạo thì đặt khi tạo (phiên bản không còn trong danh sách chọn:
+  bỏ qua, có ghi chú); Jira từ chối trường `fixVersions` (400) thì tạo lại không có nó, như reporter; không có trên
+  màn hình thì đặt sau khi tạo (`PUT /rest/api/2/issue/<key>`, `update.fixVersions.add`), thất bại chỉ ghi chú, không
+  bao giờ lỗi hay tạo trùng. Fix Version bắt buộc trên màn hình tạo: `--fix-version` được tính là đã điền (không báo
+  `missing_required_fields`) và không bao giờ bị bỏ khi Jira từ chối. `--field="fixVersions=..."` được ưu tiên hơn
+  `--fix-version`. Kết quả có `fix_version` (giá trị thực sự đã gửi, kể cả từ `--field`) và `fix_version_set`.
+- `naming build`: tiêu đề Story theo tiêu chuẩn (`[Tag] Là <ai>, tôi muốn <X>, để <Y>`, không phân biệt hoa thường,
+  khoảng trắng, dạng NFD) lấy slug nhánh từ `<X>`. Mọi tiêu đề khác (ticket cũ, Bug, có tag nhưng không đủ 3 vế) giữ
+  nguyên slug như trước nên tên nhánh của ticket có sẵn không đổi. Trong `<X>`, gạch ngang dài (– —) tách từ
+  ("2–3" -> `2-3`). Commit message và tiêu đề MR vẫn là toàn bộ summary.
+- `git prepare-branch`: nhánh yêu cầu chưa có (trên máy lẫn GitLab, sau khi fetch) mà ticket đã có nhánh cùng loại,
+  cùng nhánh gốc với tên khác (`<prefix><KEY>` hoặc `<prefix><KEY>-*`, prefix `feature/` / `bugfix/` / `hotfix/`, so khoá không phân
+  biệt hoa thường, MPS-12 không khớp MPS-123) thì không tạo nhánh mới mà báo `ticket_branch_exists` kèm
+  `existing_branches` (`branch`, `local`, `remote`, `recorded_base`). Tránh hai merge request cho một ticket, ví dụ
+  ticket có tiêu đề đã theo dạng mới từ trước 0.4.0 nên slug đổi. Chạy lại với `--branch=<nhánh có sẵn>` thì nhánh
+  đó được dùng lại như mọi nhánh ticket (giữ nhánh gốc đã ghi nhận, quy tắc giai đoạn); đang đứng trên đúng nhánh
+  thì như trước. "Cùng nhánh gốc": nhánh gốc đã ghi nhận trùng; chưa ghi nhận (nhánh chỉ có trên GitLab, tạo tay)
+  thì mọi commit của nó trên `origin/<base>` đều nhắc mã ticket (cùng phép kiểm tra khi dùng lại nhánh). Nhánh của
+  ticket trên nhánh gốc khác (bản sửa dev và bản sửa beta trên release/*) không bao giờ chặn.
+- SKILL.md bước 2: soạn ticket mới theo tiêu chuẩn, hỏi một lần những gì diff không cho biết, gợi ý Fix Version khi
+  ticket vào sprint (Story: Fix Version của từng sprint nằm ngay trong câu hỏi chọn sprint), hỏi Priority (có gợi ý) cho Bug mới qua `--field="priority=<tên>"`. Ví dụ trong README,
+  `branch-rules.md` và test đổi theo tiêu chuẩn mới.
+
 ## 0.3.1 - 2026-11-11
 - Nâng ngưỡng chặn file lớn khi commit (`large_file` trong `git preflight`) từ 5MB lên 100MB
   (`LARGE_FILE_BLOCK_BYTES`), vì GitLab của team không giới hạn kích thước file. File trong Git LFS vẫn không bị

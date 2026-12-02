@@ -41,7 +41,7 @@ import urllib.error  # noqa: E402
 import urllib.parse  # noqa: E402
 import urllib.request  # noqa: E402
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 USER_AGENT = "mps-git-flow/" + VERSION
 
 EXIT_FAILURE = 1
@@ -142,7 +142,8 @@ MAX_FILE_BYTES = 5 * 1024 * 1024
 # size limit; this only catches builds / dumps added by mistake.
 LARGE_FILE_BLOCK_BYTES = 100 * 1024 * 1024
 SLUG_MAX_LEN = 50
-JIRA_SUMMARY_MAX_LEN = 255
+# Team rule for NEW tickets only (the summary becomes the commit message); existing tickets are never checked.
+NEW_TICKET_SUMMARY_MAX_LEN = 150
 REVIEW_CAP_CHARS = 200 * 1000
 UNTRACKED_FILE_CAP_CHARS = 20 * 1000
 MAX_UTF8_BYTES_PER_CHAR = 4
@@ -377,6 +378,27 @@ def slugify(text, max_len=SLUG_MAX_LEN):
     return slug
 
 
+# Story title of the team's ticket standard: "[Tag] Là <ai>, tôi muốn <X>, để <Y>". X ends at the first ", để "
+# after "tôi muốn".
+_STANDARD_STORY_TITLE_RE = re.compile(r"^\[[^\[\]]+\]\s*là\s+.+?,\s*tôi\s+muốn\s+(.+?)\s*,\s*để\s+\S",
+                                      re.IGNORECASE | re.UNICODE)
+
+
+def slug_source(title):
+    """Text the branch slug is built from: <X> of a standard Story title, otherwise the whole title.
+
+    Any other title (older tickets, bug titles, a tag without the 3-part form) keeps its whole-title slug, so the
+    branch names of existing tickets never change.
+    """
+    match = _STANDARD_STORY_TITLE_RE.match(unicodedata.normalize("NFC", title))
+    if match:
+        # "màn 2–3" -> "man-2-3" (slugify alone drops the dash: "man-23"). Old titles keep their exact old slug.
+        wanted = match.group(1).replace("\u2013", " ").replace("\u2014", " ")  # en / em dash
+        if slugify(wanted):
+            return wanted
+    return title
+
+
 def build_names(key, kind, title):
     """Branch / commit / MR names for kind story|bug|hotfix."""
     if kind not in NAMING_RULES:
@@ -386,7 +408,7 @@ def build_names(key, kind, title):
     if not clean_title:
         raise MpsError("empty_title", "Tiêu đề ticket đang trống.")
     branch_prefix, commit_prefix = NAMING_RULES[kind]
-    slug = slugify(clean_title)
+    slug = slugify(slug_source(clean_title))
     branch = branch_prefix + issue_key + ("-" + slug if slug else "")
     commit_message = commit_prefix + issue_key + " " + clean_title
     return {
@@ -2475,6 +2497,14 @@ def parse_sprint_choice(value):
     raise argparse.ArgumentTypeError("must be 'active', 'backlog' or a sprint id (number), not %r" % value)
 
 
+def parse_sprint_id(value):
+    """argparse type for `jira fix-version --sprint`: a sprint id (a positive number)."""
+    text = (value or "").strip()
+    if text.isdigit() and int(text) > 0:
+        return int(text)
+    raise argparse.ArgumentTypeError("must be a sprint id (number), not %r" % value)
+
+
 def summarize_sprint(sprint):
     def day(value):
         return (value or "")[:10] or None
@@ -2522,6 +2552,31 @@ def choose_sprint(ticket_type, choice, sprints, project_key):
     raise MpsError("sprint_not_active",
                    "Sprint %s không phải sprint đang chạy của project %s. Sprint đang chạy: %s. Chưa tạo ticket nào."
                    % (choice, project_key, labels), active_sprints=sprints)
+
+
+def suggest_fix_version(issues, project_versions):
+    """Most used open Fix Version among the issues of a sprint. Returns (suggested name or None, tied, candidates).
+
+    Only the project's unreleased, non-archived versions count (as listed by Jira now, not as copied into the
+    issues). Each issue counts once per version. candidates: [{id, name, count}], most used first. A tie at the top
+    gives no suggestion and the tied names, so the user picks.
+    """
+    open_versions = dict((str(v.get("id")), v) for v in project_versions or []
+                         if v.get("id") is not None and not v.get("released") and not v.get("archived"))
+    counts = {}
+    for issue in issues or []:
+        used = set(str(v.get("id")) for v in (issue.get("fields") or {}).get("fixVersions") or [])
+        for version_id in used & set(open_versions):
+            counts[version_id] = counts.get(version_id, 0) + 1
+    candidates = sorted(({"id": vid, "name": open_versions[vid].get("name"), "count": count}
+                         for vid, count in counts.items()),
+                        key=lambda c: (-c["count"], (c["name"] or "").casefold()))
+    if not candidates:
+        return None, [], []
+    tied = [c["name"] for c in candidates if c["count"] == candidates[0]["count"]]
+    if len(tied) > 1:
+        return None, tied, candidates
+    return candidates[0]["name"], [], candidates
 
 
 def is_in_target_state(status_name, category_key, target):
@@ -2674,6 +2729,38 @@ def parse_field_args(field_args, fields_meta):
                            available_fields=sorted("%s (%s)" % (m["name"], fid) for fid, m in fields_meta.items()))
         provided[field_id] = build_field_value(fields_meta[field_id], raw)
     return provided
+
+
+# Fields `jira create` sets on its own that Jira may refuse: dropped (with this note) and the create is retried.
+OPTIONAL_CREATE_FIELD_NOTES = {
+    "reporter": "Không đặt được người báo cáo (reporter) do thiếu quyền; Jira mặc định là người tạo (chính bạn).",
+    "fixVersions": "Jira không nhận Fix Version '{fix_version}' khi tạo ticket nên ticket được tạo không có Fix "
+                   "Version; nếu cần, hãy tự chọn trên Jira.",
+}
+
+
+def fix_version_create_value(meta, name):
+    """(value for the fixVersions list, None) or (None, note) when the create screen does not offer that version."""
+    if not meta["allowed_values"]:
+        return {"name": name}, None
+    choice = match_allowed_value(meta["allowed_values"], name)
+    if choice is None:
+        return None, ("Fix Version '%s' không có trong danh sách chọn được khi tạo ticket (có thể đã phát hành hoặc "
+                      "lưu trữ) nên ticket được tạo không có Fix Version." % name)
+    return ({"id": choice["id"]} if "id" in choice else {"name": choice.get("name") or name}), None
+
+
+def describe_fix_versions(value, meta):
+    """Names of a fixVersions value as sent to Jira ([{"id"}] / [{"name"}] / one ref), comma separated."""
+    names_by_id = dict((v.get("id"), v.get("name")) for v in meta["allowed_values"])
+    refs = value if isinstance(value, list) else [value]
+    names = []
+    for ref in refs:
+        if isinstance(ref, dict):
+            names.append(ref.get("name") or names_by_id.get(str(ref.get("id"))) or str(ref.get("id")))
+        else:
+            names.append(str(ref))
+    return ", ".join(names) or None
 
 
 PREFERRED_RESOLUTIONS = ("fixed", "done")
@@ -3652,6 +3739,79 @@ def move_issue_to_sprint(jira, key, sprint):
     return resp.status in (200, 201, 204)
 
 
+_FIX_VERSION_REFUSED = (400, 401, 403, 404)
+
+
+def jira_search_issues(jira, jql, fields):
+    """All issues matching jql (paged), or None when they cannot all be read.
+
+    None when Jira refuses any page or the issues do not fit in MAX_PAGES pages: a count over part of the issues
+    could suggest the wrong thing. Without `total`, a page shorter than the page size is the last one.
+    """
+    issues = []
+    for _ in range(MAX_PAGES):
+        params = {"jql": jql, "fields": fields, "startAt": len(issues), "maxResults": JIRA_PAGE_SIZE}
+        resp = jira.request("GET", "/rest/api/2/search", params=params, allow_statuses=_FIX_VERSION_REFUSED)
+        if resp.status in _FIX_VERSION_REFUSED:
+            return None
+        data = resp.data if isinstance(resp.data, dict) else {}
+        batch = data.get("issues") or []
+        issues.extend(batch)
+        total = data.get("total")
+        page_size = data.get("maxResults") or JIRA_PAGE_SIZE  # Jira may serve fewer than asked for
+        if not batch or (total is not None and len(issues) >= total) or (total is None and len(batch) < page_size):
+            return issues
+    return None
+
+
+def lookup_fix_version(jira, project_key, sprint_id):
+    """Fix Version suggestion for a NEW ticket going into sprint_id. Read-only, never raises MpsError.
+
+    Returns {suggested, tie, tied, candidates, issues_checked, note}; note explains why nothing is suggested.
+    """
+    result = {"suggested": None, "tie": False, "tied": [], "candidates": [], "issues_checked": 0, "note": None}
+    skip = " Bỏ qua Fix Version (ticket vẫn tạo bình thường)."
+    try:
+        resp = jira.request("GET", "/rest/api/2/project/%s/versions" % urllib.parse.quote(project_key),
+                            allow_statuses=_FIX_VERSION_REFUSED)
+        if resp.status in _FIX_VERSION_REFUSED:
+            result["note"] = "Không xem được danh sách phiên bản của project %s (Jira từ chối)." % project_key + skip
+            return result
+        versions = resp.data if isinstance(resp.data, list) else []
+        if not any(not v.get("released") and not v.get("archived") for v in versions):
+            result["note"] = "Project %s không có phiên bản (Fix Version) nào đang mở." % project_key + skip
+            return result
+        jql = 'sprint = %d AND project = "%s" AND fixVersion is not EMPTY' % (sprint_id, project_key)
+        issues = jira_search_issues(jira, jql, "fixVersions")
+    except MpsError as exc:
+        result["note"] = "Không tra được Fix Version (%s)." % exc.message + skip
+        return result
+    if issues is None:
+        result["note"] = ("Không đọc được hết các ticket trong sprint %s (Jira từ chối hoặc quá nhiều ticket)."
+                          % sprint_id + skip)
+        return result
+    suggested, tied, candidates = suggest_fix_version(issues, versions)
+    result.update({"suggested": suggested, "tie": bool(tied), "tied": tied, "candidates": candidates,
+                   "issues_checked": len(issues)})
+    if tied:
+        result["note"] = ("Các phiên bản %s được dùng nhiều ngang nhau trong sprint: hãy hỏi người dùng chọn một "
+                          "(hoặc bỏ qua)." % ", ".join(tied))
+    elif suggested is None:
+        result["note"] = "Các ticket trong sprint %s chưa dùng phiên bản đang mở nào." % sprint_id + skip
+    return result
+
+
+def set_fix_version_after_create(jira, key, name):
+    """True when Jira accepted adding the Fix Version. Never raises: the ticket already exists."""
+    try:
+        resp = jira.request("PUT", "/rest/api/2/issue/%s" % urllib.parse.quote(key),
+                            body={"update": {"fixVersions": [{"add": {"name": name}}]}},
+                            allow_statuses=_FIX_VERSION_REFUSED)
+    except MpsError:
+        return False
+    return resp.status in (200, 204)
+
+
 def read_text_arg(value, file_path, label):
     if file_path:
         try:
@@ -3964,18 +4124,31 @@ def resolve_create_project(cfg, override):
 
 def cmd_jira_create(args):
     cfg = load_config(find_project_root())
-    summary = " ".join((args.summary or "").split())
+    # Composed (NFC) form, counted and sent: a decomposed Vietnamese letter is one character, not two.
+    summary = unicodedata.normalize("NFC", " ".join((args.summary or "").split()))
     if not summary:
         raise MpsError("empty_summary", "Tiêu đề (summary) ticket đang trống.")
-    if len(summary) > JIRA_SUMMARY_MAX_LEN:
-        raise MpsError("summary_too_long", "Tiêu đề ticket dài quá %d ký tự." % JIRA_SUMMARY_MAX_LEN)
+    length = len(summary)
+    if length > NEW_TICKET_SUMMARY_MAX_LEN:
+        raise MpsError("summary_too_long", "Tiêu đề ticket mới dài %d ký tự, quá giới hạn %d ký tự của team (tiêu đề "
+                                           "dùng làm commit message). Hãy rút gọn tiêu đề rồi chạy lại. Chưa tạo "
+                                           "ticket nào." % (length, NEW_TICKET_SUMMARY_MAX_LEN),
+                       length=length, max_length=NEW_TICKET_SUMMARY_MAX_LEN)
+    fix_version = (args.fix_version or "").strip() or None
     description = read_text_arg(args.description, args.description_file, "mô tả")
     project_key, jira = resolve_create_project(cfg, args.project)
     me = jira.get("/rest/api/2/myself") or {}
     type_name = "Story" if args.type == "story" else "Bug"
     issue_type, fields_meta, meta_source = load_create_meta(jira, project_key, type_name)
     provided = parse_field_args(args.field, fields_meta)
-    missing = find_missing_required_fields(fields_meta, provided)
+    # --field fixVersions=... wins over --fix-version. On the create screen the version is sent with the create.
+    wants_fix_version = fix_version is not None and "fixVersions" not in provided
+    fix_version_on_screen = wants_fix_version and "fixVersions" in fields_meta
+    version_ref, version_note = None, None
+    if fix_version_on_screen:
+        version_ref, version_note = fix_version_create_value(fields_meta["fixVersions"], fix_version)
+    missing = find_missing_required_fields(fields_meta, dict(provided, fixVersions=[version_ref])
+                                           if version_ref is not None else provided)
     if missing:
         raise MpsError("missing_required_fields", "Jira yêu cầu thêm thông tin trước khi tạo ticket. Hãy hỏi người dùng "
                                                   "từng trường rồi chạy lại với --field \"<tên>=<giá trị>\".",
@@ -3983,20 +4156,33 @@ def cmd_jira_create(args):
     # Decided before the ticket exists, so a question for the user never leaves a half-made ticket behind.
     sprints = None if args.sprint == SPRINT_BACKLOG else find_active_sprints(jira, project_key)
     sprint, sprint_note = choose_sprint(args.type, args.sprint, sprints, project_key)
-    notes = [sprint_note] if sprint_note else []
+    notes = [note for note in (sprint_note, version_note) if note]
     fields = {"project": {"key": project_key}, "issuetype": {"id": str(issue_type.get("id"))},
               "summary": summary, "description": description}
     fields.update(provided)
     assignee_on_screen = "assignee" in fields_meta
     if assignee_on_screen:
         fields["assignee"] = {"name": me.get("name")}
+    own_optional = set()  # optional fields set here (not by --field) that may be dropped when Jira refuses them
     if "reporter" in fields_meta:
         fields["reporter"] = {"name": me.get("name")}
+        own_optional.add("reporter")
+    if version_ref is not None:
+        fields["fixVersions"] = [version_ref]
+        if not fields_meta["fixVersions"]["required"]:  # a required one is never dropped: Jira would refuse
+            own_optional.add("fixVersions")
     resp = jira.request("POST", "/rest/api/2/issue", body={"fields": fields}, allow_statuses=(400,))
-    errors = (resp.data or {}).get("errors") if isinstance(resp.data, dict) else None
-    if resp.status == 400 and "reporter" in fields and isinstance(errors, dict) and "reporter" in errors:
-        del fields["reporter"]
-        notes.append("Không đặt được người báo cáo (reporter) do thiếu quyền; Jira mặc định là người tạo (chính bạn).")
+    # Optional fields Jira refuses (no permission, value not allowed) are dropped and the ticket is created anyway.
+    while resp.status == 400:
+        errors = (resp.data or {}).get("errors") if isinstance(resp.data, dict) else None
+        dropped = [f for f in OPTIONAL_CREATE_FIELD_NOTES if f in own_optional and isinstance(errors, dict)
+                   and f in errors]
+        if not dropped:
+            break
+        for field_id in dropped:
+            del fields[field_id]
+            own_optional.discard(field_id)
+            notes.append(OPTIONAL_CREATE_FIELD_NOTES[field_id].format(fix_version=fix_version))
         resp = jira.request("POST", "/rest/api/2/issue", body={"fields": fields}, allow_statuses=(400,))
     if resp.status == 400:
         raise MpsError("jira_create_failed", "Jira từ chối tạo ticket. Xem chi tiết lỗi để biết trường nào sai.",
@@ -4014,6 +4200,15 @@ def cmd_jira_create(args):
             notes.append("Đã giao ticket cho bạn sau khi tạo.")
         else:
             notes.append("Ticket đã tạo nhưng chưa giao (assign) được cho bạn; hãy tự giao trên Jira.")
+    # What was really sent with the create (also a --field value), else the edit after it.
+    fix_version_set = "fixVersions" in fields
+    if "fixVersions" in provided:
+        fix_version = describe_fix_versions(provided["fixVersions"], fields_meta["fixVersions"])
+    elif wants_fix_version and not fix_version_on_screen:
+        fix_version_set = set_fix_version_after_create(jira, key, fix_version)
+        if not fix_version_set:
+            notes.append("Ticket %s đã tạo nhưng chưa đặt được Fix Version '%s' (Jira từ chối hoặc lỗi kết nối); nếu "
+                         "cần, hãy tự chọn trên Jira, KHÔNG tạo lại ticket." % (key, fix_version))
     sprint_failed = False
     if sprint is not None and not move_issue_to_sprint(jira, key, sprint):
         notes.append("Ticket %s đã tạo nhưng chưa đưa được vào sprint %s (Jira từ chối hoặc lỗi kết nối), nên đang "
@@ -4022,7 +4217,8 @@ def cmd_jira_create(args):
     return {"key": key, "url": cfg.get(KEY_JIRA_URL).rstrip("/") + "/browse/" + key, "issue_type": args.type,
             "project": project_key, "summary": summary, "assignee": me.get("name"), "createmeta_source": meta_source,
             "sprint": sprint, "placement": "sprint" if sprint is not None else SPRINT_BACKLOG,
-            "sprint_failed": sprint_failed, "notes": notes}
+            "sprint_failed": sprint_failed, "fix_version": fix_version, "fix_version_set": fix_version_set,
+            "notes": notes}
 
 
 def cmd_jira_sprints(args):
@@ -4030,6 +4226,14 @@ def cmd_jira_sprints(args):
     project_key, jira = resolve_create_project(load_config(find_project_root()), args.project)
     sprints = find_active_sprints(jira, project_key)
     return {"project": project_key, "sprint_info_available": sprints is not None, "active_sprints": sprints or []}
+
+
+def cmd_jira_fix_version(args):
+    """Fix Version to suggest for a NEW ticket going into a sprint: the open version its issues use most."""
+    project_key, jira = resolve_create_project(load_config(find_project_root()), args.project)
+    result = {"project": project_key, "sprint_id": args.sprint}
+    result.update(lookup_fix_version(jira, project_key, args.sprint))
+    return result
 
 
 def cmd_jira_transition(args):
@@ -4485,12 +4689,70 @@ def cmd_git_prepare_branch(args):
             root, ["switch", "-c", args.branch, "--track", "origin/" + args.branch])
         result["action"] = "created_tracking"
     else:
+        ensure_no_other_ticket_branch(root, args.branch, args.base, key)
         recorded = None
         result.update(_create_from_base(root, args))
     if not recorded:
         record_base(root, args.branch, args.base)
         result["base_recorded"] = True
     return result
+
+
+def find_ticket_branches(root, prefix, key):
+    """Branches of this ticket with this kind prefix, local and on origin: <prefix><KEY> or <prefix><KEY>-<anything>.
+
+    The key must end there (MPS-12 never matches MPS-123); it is compared case-insensitively. Returns
+    [{branch, local, remote, recorded_base}] sorted by name. Uses the remote-tracking refs as last fetched.
+    """
+    found = {}
+    for namespace, side in (("refs/heads/", "local"), ("refs/remotes/origin/", "remote")):
+        output = run_git(["for-each-ref", "--format=%(refname)", namespace + prefix], root).stdout
+        for ref in output.splitlines():
+            name = ref.strip()[len(namespace):]
+            rest = name[len(prefix):].upper()
+            if name.startswith(prefix) and (rest == key or rest.startswith(key + "-")):
+                found.setdefault(name, {"branch": name, "local": False, "remote": False})[side] = True
+    for entry in found.values():
+        entry["recorded_base"] = recorded_base(root, entry["branch"]) if entry["local"] else None
+    return [found[name] for name in sorted(found)]
+
+
+def _built_on_base(root, entry, base, key):
+    """Does this existing ticket branch belong to `base`?
+
+    Its recorded base decides when there is one. Without (a branch only on GitLab, or made by hand), it belongs to
+    `base` when every commit it has on top of origin/<base> mentions the ticket key: the same test that lets
+    prepare-branch reuse a branch. A branch made from another base (develop vs release/*) carries that base's
+    commits and does not count.
+    """
+    if entry["recorded_base"]:
+        return entry["recorded_base"] == base
+    ref = ("refs/heads/" if entry["local"] else "refs/remotes/origin/") + entry["branch"]
+    return not foreign_commits(root, "origin/" + base, ref, key)
+
+
+def ensure_no_other_ticket_branch(root, branch, base, key):
+    """Refuse to cut a second branch for a ticket that already has one on the same base under another name.
+
+    Same ticket + same base = one branch (two would mean two merge requests into one branch); the work continues on
+    the existing branch. A branch of the same ticket on another base (the dev fix vs the beta fix on release/*) is
+    the documented "same ticket in two phases" case and never blocks.
+    """
+    prefix = next((p for p in TICKET_BRANCH_PREFIXES if branch.startswith(p)), None)
+    if prefix is None:
+        return
+    existing = [entry for entry in find_ticket_branches(root, prefix, key)
+                if entry["branch"] != branch and _built_on_base(root, entry, base, key)]
+    if not existing:
+        return
+    names = ", ".join("%s (%s)" % (e["branch"], "trên máy và GitLab" if e["local"] and e["remote"]
+                                   else "trên máy" if e["local"] else "trên GitLab") for e in existing)
+    raise MpsError("ticket_branch_exists",
+                   "Ticket %s đã có nhánh %s từ %s từ trước nên không tạo nhánh mới %s (sẽ thành hai merge request "
+                   "cho một ticket vào cùng %s). Hãy làm tiếp trên nhánh có sẵn: chạy lại với --branch=<tên nhánh "
+                   "đó>; có nhiều nhánh thì hỏi người dùng chọn. Chưa tạo hay chuyển nhánh nào."
+                   % (key, names, base, branch, base),
+                   key=key, base=base, requested_branch=branch, existing_branches=existing)
 
 
 def _create_from_base(root, args):
@@ -5828,10 +6090,16 @@ def build_parser():
     p.add_argument("--sprint", type=parse_sprint_choice, metavar="active|backlog|ID",
                    help="bug: default active (the running sprint); story: required when a sprint is running "
                         "(ask the user, it changes the sprint scope)")
+    p.add_argument("--fix-version", metavar="NAME",
+                   help="Fix Version name (from `jira fix-version`); a refusal never stops the create, it adds a note")
     p.set_defaults(handler=cmd_jira_create)
     p = jira.add_parser("sprints", help="active sprints of the board a new ticket goes to")
     p.add_argument("--project", help="one-off Jira project key; default MPS_JIRA_PROJECT_KEY")
     p.set_defaults(handler=cmd_jira_sprints)
+    p = jira.add_parser("fix-version", help="Fix Version to suggest for a new ticket going into a sprint (read-only)")
+    p.add_argument("--sprint", required=True, type=parse_sprint_id, metavar="ID", help="id of the chosen sprint")
+    p.add_argument("--project", help="one-off Jira project key; default MPS_JIRA_PROJECT_KEY")
+    p.set_defaults(handler=cmd_jira_fix_version)
     p = jira.add_parser("projects", help="list Jira projects (boards) you can see")
     p.set_defaults(handler=cmd_jira_projects)
     p = jira.add_parser("transition", help="move a ticket to done/resolved")

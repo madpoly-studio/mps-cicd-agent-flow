@@ -136,11 +136,18 @@ ticket một cách an toàn: nếu ai khác vừa đẩy lên thì dừng, khôn
 Claude hỏi bạn trước khi gộp thay đổi của bạn vào commit cuối (amend). `develop`, `master`, `release/*` không bao
 giờ bị ghi đè. Đừng tự `git pull` / merge `develop` vào nhánh ticket - Claude tự cập nhật bằng rebase khi đẩy.
 
-Ví dụ: Story `MPS-123` "Thêm màn hình Đăng nhập bằng Google" -> nhánh
-`feature/MPS-123-them-man-hinh-dang-nhap-bang-google`, commit `feat: MPS-123 Thêm màn hình Đăng nhập bằng Google`,
-MR `MPS-123 Thêm màn hình Đăng nhập bằng Google` với mô tả `Close MPS-123`. Ticket của board khác cũng vậy:
-`ART-12` "Vẽ lại icon nhân vật" -> nhánh `feature/ART-12-ve-lai-icon-nhan-vat`, mô tả MR `Close ART-12` (GitLab tự
-liên kết với mọi project trên cùng Jira).
+Ví dụ: Story `MPS-123` "[Dev] Là người chơi, tôi muốn thấy tag Boss trên các màn có boss, để chuẩn bị đội hình
+trước khi vào trận" -> nhánh `feature/MPS-123-thay-tag-boss-tren-cac-man-co-boss` (tên nhánh chỉ lấy phần "tôi
+muốn ..."), commit `feat: MPS-123 [Dev] Là người chơi, tôi muốn thấy tag Boss trên các màn có boss, để chuẩn bị đội
+hình trước khi vào trận`, MR cùng tiêu đề (bỏ `feat: `) với mô tả `Close MPS-123`. Bug `MPS-7` "Không đăng nhập được
+bằng Google trên Android 14" -> nhánh `bugfix/MPS-7-khong-dang-nhap-duoc-bang-google-tren-android-14`, commit
+`fix: MPS-7 Không đăng nhập được bằng Google trên Android 14`. Ticket của board khác cũng vậy: `ART-12` "[Art] Là
+người chơi, tôi muốn thấy icon nhân vật mới, để nhận ra nhân vật dễ hơn" -> nhánh
+`feature/ART-12-thay-icon-nhan-vat-moi`, mô tả MR `Close ART-12` (GitLab tự liên kết với mọi project trên cùng
+Jira). Ticket viết trước tiêu chuẩn mới giữ nguyên tên nhánh như trước.
+
+Ticket mới do Claude tạo theo [tiêu chuẩn viết ticket Jira](plugins/mps-git-flow/skills/mps-git-flow/references/jira-ticket-standard.md)
+của team (tiêu đề tối đa 150 ký tự); ticket có sẵn được dùng nguyên trạng.
 
 Chi tiết: [branch-rules.md](plugins/mps-git-flow/skills/mps-git-flow/references/branch-rules.md),
 xử lý lỗi: [troubleshooting.md](plugins/mps-git-flow/skills/mps-git-flow/references/troubleshooting.md),

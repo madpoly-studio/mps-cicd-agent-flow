@@ -88,25 +88,40 @@ count again and are never left behind silently.
 - `{KEY}` is the ticket key from ANY Jira project on the instance (e.g. `MPS-123`, or `ART-12` from the artist
   board). It does not have to match the GitLab project or `MPS_JIRA_PROJECT_KEY` (that key is only the default
   board for new tickets; `jira create --project=KEY` creates a one-off ticket on another board).
-- `{Title}` = the Jira summary as written (whitespace collapsed). `{KEY}` stays upper case.
+- `{Title}` = the Jira summary as written (whitespace collapsed), also for a long Story title. `{KEY}` stays upper
+  case.
 - MR title = commit message without the leading `feat: ` / `fix: `.
 - MR description is exactly `Close {KEY}` (GitLab's Jira integration links / closes the ticket from it; this works
   for any project on the same Jira instance, and the skill's Jira follow-up step covers anything it misses).
 - `{slug}`: Vietnamese letters folded to ASCII (accents removed, `đ`/`Đ` -> `d`), lower case, every run of other
   characters -> `-`, no leading/trailing dashes, at most 50 characters, cut at a dash so words are not split.
+- Slug source: a title in the Story form of the team's ticket standard (`[Tag] Là <ai>, tôi muốn <X>, để <Y>`; case,
+  spacing and decomposed letters do not matter) gives the slug of `<X>` only (up to the first `, để ` after
+  `tôi muốn`; an en / em dash in `<X>` separates words: `2–3` -> `2-3`). Every other title - tickets written
+  before the standard, bug titles, a tag without the 3-part form - gives the slug of the whole title, exactly as
+  before, so existing tickets keep their branch names.
+- Same ticket, same base -> one branch: when the computed branch does not exist yet but the ticket already has a
+  branch of the same kind on the same base under another name (`<prefix><KEY>` or `<prefix><KEY>-...`, local or on
+  GitLab; e.g. made before the slug rule above), `git prepare-branch` refuses with `ticket_branch_exists` and the
+  work continues on that branch. "Same base": its recorded base is that base; without a recorded base (a branch
+  only on GitLab, or made by hand), every commit it has on top of `origin/<base>` mentions the ticket key (the
+  same test that allows reusing a branch). A branch of the ticket on another base never blocks (see "Same ticket
+  in two phases" below).
 - The commit message is used exactly as built - nothing is appended.
 
 ## Examples
 
 | Ticket | Phase | Branch | Commit message |
 |---|---|---|---|
-| Story MPS-123 "Thêm màn hình Đăng nhập bằng Google" | dev | `feature/MPS-123-them-man-hinh-dang-nhap-bang-google` | `feat: MPS-123 Thêm màn hình Đăng nhập bằng Google` |
-| Bug MPS-7 "Sửa lỗi đăng nhập Đặc biệt!" | dev | `bugfix/MPS-7-sua-loi-dang-nhap-dac-biet` | `fix: MPS-7 Sửa lỗi đăng nhập Đặc biệt!` |
-| Bug MPS-88 "Lỗi hiển thị giá" | beta (on `release/2.3.0`) | `bugfix/MPS-88-loi-hien-thi-gia` from and into `release/2.3.0` | `fix: MPS-88 Lỗi hiển thị giá` |
-| Bug MPS-90 "Lỗi thanh toán" | production | `hotfix/MPS-90-loi-thanh-toan` from and into `master` | `fix: MPS-90 Lỗi thanh toán` |
-| Story ART-12 "Vẽ lại icon nhân vật" (artist board) | dev | `feature/ART-12-ve-lai-icon-nhan-vat` | `feat: ART-12 Vẽ lại icon nhân vật` |
+| Story MPS-123 "[Dev] Là người chơi, tôi muốn thấy tag Boss trên các màn có boss, để chuẩn bị đội hình trước khi vào trận" | dev | `feature/MPS-123-thay-tag-boss-tren-cac-man-co-boss` | `feat: MPS-123 [Dev] Là người chơi, tôi muốn thấy tag Boss trên các màn có boss, để chuẩn bị đội hình trước khi vào trận` |
+| Bug MPS-7 "Không đăng nhập được bằng Google trên Android 14" | dev | `bugfix/MPS-7-khong-dang-nhap-duoc-bang-google-tren-android-14` | `fix: MPS-7 Không đăng nhập được bằng Google trên Android 14` |
+| Bug MPS-88 "Giá gói VIP hiển thị sai ở Shop khi đổi ngôn ngữ" | beta (on `release/2.3.0`) | `bugfix/MPS-88-gia-goi-vip-hien-thi-sai-o-shop-khi-doi-ngon-ngu` from and into `release/2.3.0` | `fix: MPS-88 Giá gói VIP hiển thị sai ở Shop khi đổi ngôn ngữ` |
+| Bug MPS-90 "Mua gói VIP bị trừ tiền 2 lần trên iOS" | production | `hotfix/MPS-90-mua-goi-vip-bi-tru-tien-2-lan-tren-ios` from and into `master` | `fix: MPS-90 Mua gói VIP bị trừ tiền 2 lần trên iOS` |
+| Story ART-12 "[Art] Là người chơi, tôi muốn thấy icon nhân vật mới, để nhận ra nhân vật dễ hơn" (artist board) | dev | `feature/ART-12-thay-icon-nhan-vat-moi` | `feat: ART-12 [Art] Là người chơi, tôi muốn thấy icon nhân vật mới, để nhận ra nhân vật dễ hơn` |
+| Story MPS-50 "Thêm màn hình Đăng nhập bằng Google" (written before the standard) | dev | `feature/MPS-50-them-man-hinh-dang-nhap-bang-google` | `feat: MPS-50 Thêm màn hình Đăng nhập bằng Google` |
 
-For MPS-123 the MR title is `MPS-123 Thêm màn hình Đăng nhập bằng Google` and the description `Close MPS-123`.
+For MPS-123 the MR title is `MPS-123 [Dev] Là người chơi, tôi muốn thấy tag Boss trên các màn có boss, để chuẩn bị
+đội hình trước khi vào trận` (the full summary) and the description `Close MPS-123`.
 
 ## Same ticket in two phases
 
